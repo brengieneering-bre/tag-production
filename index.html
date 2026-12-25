@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tag STL Generator</title>
+<title>Tag Generator</title>
 <meta name="claude:search" content="A tool that turns a list of material tag IDs into 3D-printable STL files. Each tag is a plate with angled strap slots at both ends, a raised company name, a QR code that encodes the tag ID, and the ID printed underneath. Pick tags from the list, preview one, and download a single tag or a batch as a zip. Works like a label printer for 3D printed QR tags. It also lays the same tags out on 4 by 6 inch thermal label paper (1, 2, 4 or 6 per label) as a PDF, PNG images or a direct print.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
@@ -39,7 +39,7 @@ input,textarea{font-size:16px;border:1px solid var(--line);background:var(--card
 </style>
 <header class="bar">
   <div>
-    <h1>Tag STL Generator</h1>
+    <h1>Tag Generator</h1>
     <p id="company">Company name loads from your sheet</p>
   </div>
   <div class="src"><span class="dot" id="dot"></span><span id="srcText">Looking for your Google Sheet…</span><button id="reload" type="button">Reload sheet</button></div>
@@ -58,6 +58,11 @@ input,textarea{font-size:16px;border:1px solid var(--line);background:var(--card
 .prev h2{font-size:30px}
 .meta{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px}
 .acts{display:flex;gap:10px;flex-wrap:wrap}
+.colors{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+.colors label{font-size:13px;color:var(--mute);display:grid;gap:3px}
+.colors select{font-size:16px;color:var(--ink);border:1px solid var(--line);background:var(--card);border-radius:8px;padding:0 11px;height:44px}
+.colors input[type=color]{width:96px;height:44px;padding:4px;cursor:pointer}
+.colors [hidden]{display:none}
 .acts button{flex:1 1 180px}
 .note{font-size:14px;margin:0}
 .mode{display:flex;border:1px solid var(--line);border-radius:10px;padding:3px;background:var(--bg)}
@@ -74,13 +79,19 @@ svg.lbl{width:min(56vw,230px);height:auto;border-radius:4px;box-shadow:0 8px 18p
 </style>
 <main class="main">
   <section class="card prev" aria-label="Preview">
-    <div class="mode" role="group" aria-label="Output"><button type="button" data-m="stl" aria-pressed="true">3D tag (STL)</button><button type="button" data-m="label" aria-pressed="false">4×6 thermal label</button></div>
+    <div class="mode" role="group" aria-label="Output"><button type="button" data-m="stl" aria-pressed="true">3D tag</button><button type="button" data-m="label" aria-pressed="false">4×6 thermal label</button></div>
     <div id="stlPane" class="pane">
     <div class="fig" id="fig"><span class="mute">Pick a tag to preview it</span></div>
     <div>
       <h2 id="pvId">No tag selected</h2>
       <div class="meta mute" id="pvMeta"></div>
       <p class="note warn" id="pvWarn" role="status"></p>
+    </div>
+    <div class="colors">
+      <label>Export as<select id="fmt"><option value="3mf">Two colors (.3mf)</option><option value="stl">One color (.stl)</option></select></label>
+      <label class="two">Tag body<input type="color" id="colBody"></label>
+      <label class="two">Lettering + QR<input type="color" id="colMark"></label>
+      <button type="button" class="two" id="colSwap">Swap</button>
     </div>
     <div class="acts">
       <button class="pri" id="dlOne" type="button" disabled>Download this tag</button>
@@ -408,6 +419,42 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
     return buf;
   }
 
+  // ---------- 3MF (two colors) ----------
+  // One tag = one object with two parts: part 1 is the body (filament 1), part 2 the lettering + QR
+  // (filament 2). Colors are display hints; the slicer decides which spool each filament slot uses.
+  function meshXML(tris) {
+    const seen = new Map(), vs = [], ts = [];
+    const v = i => {
+      const c = [tris[i], tris[i + 1], tris[i + 2]].map(n => +n.toFixed(5) + 0), k = c.join(' ');
+      let n = seen.get(k);
+      if (n === undefined) { n = vs.length; seen.set(k, n); vs.push(`<vertex x="${c[0]}" y="${c[1]}" z="${c[2]}"/>`); }
+      return n;
+    };
+    for (let i = 0; i < tris.length; i += 9) {
+      const a = v(i), b = v(i + 3), c = v(i + 6);
+      if (a !== b && b !== c && a !== c) ts.push(`<triangle v1="${a}" v2="${b}" v3="${c}"/>`);
+    }
+    return `<mesh><vertices>${vs.join('')}</vertices><triangles>${ts.join('')}</triangles></mesh>`;
+  }
+  const xml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
+  // -> { path: text } for every file inside the .3mf package
+  function files3MF(id, body, mark, colors) {
+    const H = '<?xml version="1.0" encoding="UTF-8"?>\n', n = xml(id), hex = c => String(c).toUpperCase() + 'FF';
+    return {
+      '[Content_Types].xml': H + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="config" ContentType="application/xml"/></Types>',
+      '_rels/.rels': H + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>',
+      '3D/3dmodel.model': H + `<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><metadata name="Title">${n}</metadata><resources>` +
+        `<basematerials id="10"><base name="Tag body" displaycolor="${hex(colors.body)}"/><base name="Lettering and QR" displaycolor="${hex(colors.mark)}"/></basematerials>` +
+        `<object id="1" name="Tag body" type="model" pid="10" pindex="0">${meshXML(body)}</object>` +
+        `<object id="2" name="Lettering and QR" type="model" pid="10" pindex="1">${meshXML(mark)}</object>` +
+        `<object id="3" name="${n}" type="model"><components><component objectid="1"/><component objectid="2"/></components></object>` +
+        '</resources><build><item objectid="3"/></build></model>',
+      'Metadata/model_settings.config': H + `<config><object id="3"><metadata key="name" value="${n}"/><metadata key="extruder" value="1"/>` +
+        '<part id="1" subtype="normal_part"><metadata key="name" value="Tag body"/><metadata key="extruder" value="1"/></part>' +
+        '<part id="2" subtype="normal_part"><metadata key="name" value="Lettering and QR"/><metadata key="extruder" value="2"/></part></object></config>',
+    };
+  }
+
   // ---------- main ----------
   // libs: {font (opentype Font), qrcode (qrcode-generator fn), earcut}
   // 2D layout of the face: shared by the STL builder and the on-screen preview
@@ -491,7 +538,18 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
     return { tris: m.t, stl: toSTL(m.t, id), qr: L.qr.M, triCount: m.t.length / 9, layout: L };
   }
 
-  const api = { DEFAULTS, buildTag, layoutFace, printArea, slotProfiles, slotSpan, toSTL, qrMatrix };
+  // Same tag as buildTag, split into two parts for two-color printing. The lettering starts exactly on
+  // the face (no sink), so the whole body prints in one color before the change to the second.
+  function buildTag2(id, company, libs, opts, colors) {
+    const L = layoutFace(id, company, libs, opts), P = L.P, body = new Mesh(), mark = new Mesh();
+    plate(body, P, libs.earcut);
+    const z0 = P.thickness, z1 = P.thickness + P.raise;
+    for (const t of L.texts) extrude(mark, groupContours(t.contours, libs.earcut), z0, z1, libs.earcut);
+    qrMesh(mark, L.qr.M, L.qr.x, L.qr.y, L.qr.size, z0, z1);
+    return { files: files3MF(id, body.t, mark.t, colors), layout: L };
+  }
+
+  const api = { DEFAULTS, buildTag, buildTag2, layoutFace, printArea, slotProfiles, slotSpan, toSTL, qrMatrix };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.TagEngine = api;
 })(typeof self !== 'undefined' ? self : this);
 
@@ -626,6 +684,28 @@ function updateButtons() {
   if (mode === 'label') refreshLabel();
 }
 
+/* ---------- colors ---------- */
+let look = Object.assign({ fmt: '3mf', body: '#ffffff', mark: '#1a1a1a' }, store.get('look', {}));
+const twoColor = () => look.fmt === '3mf';
+function lum(hex) { const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]; }
+function colorWarn() {
+  if (!twoColor()) return '';
+  const b = lum(look.body), m = lum(look.mark), ratio = (Math.max(b, m) + .05) / (Math.min(b, m) + .05);
+  if (ratio < 4) return 'these two colors are close, so the QR may not scan';
+  return m > b ? 'the QR is lighter than the tag, and the crew scanner may not read it. Use a dark QR on a light tag' : '';
+}
+function showLook() {
+  $('fmt').value = look.fmt; $('colBody').value = look.body; $('colMark').value = look.mark;
+  document.querySelectorAll('.two').forEach(e => { e.hidden = !twoColor(); });
+  const multi = twoColor() ? 'Opens in the slicer as one tag with two parts: Tag body on filament 1, Lettering and QR on filament 2. Pick any spool for each there. The colors here are for the preview and the QR contrast check. ' : '';
+  $('dlNote').textContent = multi + (inClaude ? `In Claude, each download comes as a .zip holding one .${look.fmt} per tag.` : `Single tags save as .${look.fmt}; several at once come as one .zip with a separate .${look.fmt} per tag.`);
+}
+function setLook(o) { Object.assign(look, o); store.set('look', look); showLook(); preview(); }
+$('fmt').addEventListener('change', () => setLook({ fmt: $('fmt').value }));
+$('colBody').addEventListener('input', () => setLook({ body: $('colBody').value }));
+$('colMark').addEventListener('input', () => setLook({ mark: $('colMark').value }));
+$('colSwap').onclick = () => setLook({ body: look.mark, mark: look.body });
+
 /* ---------- preview ---------- */
 function inkY(cs) { let a = Infinity, b = -Infinity; cs.forEach(c => c.forEach(p => { a = Math.min(a, p[1]); b = Math.max(b, p[1]); })); return a <= b ? [a, b] : [0, 0]; }
 function pathD(contours) { return contours.map(c => 'M' + c.map(p => p[0].toFixed(3) + ' ' + p[1].toFixed(3)).join('L') + 'Z').join(''); }
@@ -635,6 +715,7 @@ function preview() {
   let L;
   try { L = TagEngine.layoutFace(cur, headerText(), libs(), opts()); } catch (e) { $('fig').textContent = 'Preview failed: ' + e.message; return; }
   const P = L.P, r = Math.min(P.fillet, P.width / 2, P.height / 2), q = L.qr, n = q.M.length, s = q.size / n;
+  const two = twoColor(), cPlate = two ? look.body : 'var(--plate)', cEdge = two ? `color-mix(in srgb, ${look.body} 86%, #808080)` : 'var(--plate2)', cRaise = two ? look.mark : 'var(--raise)';
   let qr = '';
   q.M.forEach((row, i) => { let c = 0; while (c < n) { if (!row[c]) { c++; continue; } let e = c; while (e < n && row[e]) e++; qr += `<rect x="${(q.x + c * s).toFixed(3)}" y="${(q.y + q.size - (i + 1) * s).toFixed(3)}" width="${((e - c) * s + 0.01).toFixed(3)}" height="${(s + 0.01).toFixed(3)}"/>`; c = e; } });
   const span = TagEngine.slotSpan(P), pr = TagEngine.slotProfiles(Object.assign({}, P, { fillet: r }));
@@ -647,13 +728,13 @@ function preview() {
   // cutaway through the middle of the tag: height up, thickness to the right (front face on the right)
   const T = P.thickness, rz = P.raise, prof = span ? [pr.bottom, pr.mid, pr.top] : [[[0, 0], [P.height, 0], [P.height, T], [0, T]]];
   side = `<svg class="side" viewBox="-1 -1 ${T + rz + 2} ${P.height + 2}" aria-label="Side cutaway"><g transform="translate(0 ${P.height}) scale(1 -1)">` +
-    prof.map(pl => `<path d="M${pl.map(([y, z]) => z.toFixed(3) + ' ' + y.toFixed(3)).join('L')}Z" fill="var(--plate2)" stroke="var(--mute)" stroke-width=".3"/>`).join('') +
+    prof.map(pl => `<path d="M${pl.map(([y, z]) => z.toFixed(3) + ' ' + y.toFixed(3)).join('L')}Z" fill="${cEdge}" stroke="var(--mute)" stroke-width=".3"/>`).join('') +
     [...L.texts.map(t => inkY(t.contours)), [q.y, q.y + q.size]]
-      .map(([a, b]) => `<rect x="${T}" y="${a}" width="${rz}" height="${b - a}" fill="var(--raise)"/>`).join('') + '</g></svg>';
+      .map(([a, b]) => `<rect x="${T}" y="${a}" width="${rz}" height="${b - a}" fill="${cRaise}"/>`).join('') + '</g></svg>';
   $('fig').innerHTML = `<svg class="face" viewBox="0 0 ${P.width} ${P.height}" role="img" aria-label="Tag ${esc(cur)}"><g transform="translate(0 ${P.height}) scale(1 -1)">` +
-    `<rect width="${P.width}" height="${P.height}" fill="var(--plate2)"/><rect x="${r}" y="${r}" width="${P.width - 2 * r}" height="${P.height - 2 * r}" fill="var(--plate)"/>${holes}` +
+    `<rect width="${P.width}" height="${P.height}" fill="${cEdge}"/><rect x="${r}" y="${r}" width="${P.width - 2 * r}" height="${P.height - 2 * r}" fill="${cPlate}"/>${holes}` +
     (L.area ? `<rect x="${L.area.x0}" y="${L.area.y0}" width="${L.area.x1 - L.area.x0}" height="${L.area.y1 - L.area.y0}" fill="none" stroke="var(--red2)" stroke-width=".3" stroke-dasharray="1.2 .9" opacity=".7"/>` : '') +
-    `<g fill="var(--raise)" fill-rule="evenodd">${L.texts.map(t => `<path d="${pathD(t.contours)}"/>`).join('')}${qr}</g></g></svg>` +
+    `<g fill="${cRaise}" fill-rule="evenodd">${L.texts.map(t => `<path d="${pathD(t.contours)}"/>`).join('')}${qr}</g></g></svg>` +
     `<figure>${side}<figcaption>Side</figcaption></figure>`;
   $('pvId').textContent = cur;
   const t = tags.find(t => t.id === cur) || {};
@@ -662,6 +743,7 @@ function preview() {
   if (minText < 2.5) warns.push(`text is ${minText.toFixed(1)} mm tall and may not print cleanly`);
   if (module < 0.8) warns.push(`QR squares are ${module.toFixed(2)} mm and may not scan reliably`);
   if (!F) { const A = L.area; let out = q.y < A.y0 - .01 || q.y + q.size > A.y1 + .01; L.texts.forEach(t => { const [a, b] = inkY(t.contours); if (a < A.y0 - .01 || b > A.y1 + .01) out = true; }); if (out) warns.push('something runs into a slot opening: turn on Auto-fit or move it'); }
+  const cw = colorWarn(); if (cw) warns.push(cw);
   $('pvWarn').textContent = warns.length ? 'Check: ' + warns.join('; ') + '.' : '';
   $('pvMeta').textContent = [`${(P.width / 25.4).toFixed(2)} × ${(P.height / 25.4).toFixed(2)} in`, `QR ${n}×${n} → "${cur}"`, span ? `strap slots ${sw.toFixed(2)} in${sheetStrap > 0 && !('strapWidth' in diff()) ? ' (from sheet)' : ''}` : 'no strap slots', F && F.scaled ? `auto-fit: text ${F.textSize.toFixed(1)} mm, QR ${F.qrSize.toFixed(1)} mm` : (F ? 'auto-fit' : 'manual layout'), shrunk && !(F && F.scaled) ? 'long text narrowed to fit' : '', t.material, t.location].filter(Boolean).join('  ·  ');
 }
@@ -677,24 +759,30 @@ async function save(name, blob) {
   }
   anchorSave(name, blob); return true;
 }
+async function tagFile(id, head) {      // one tag in the chosen format
+  if (!twoColor()) return TagEngine.buildTag(id, head, libs(), opts()).stl;
+  const z = new JSZip(), f = TagEngine.buildTag2(id, head, libs(), opts(), look).files;
+  for (const k in f) z.file(k, f[k], { createFolders: false });
+  return z.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
+}
 async function downloadTags(ids) {
   if (!font || !ids.length) return;
-  const head = headerText(), zipOnly = inClaude;          // Claude's viewer saves .zip, not .stl
+  const head = headerText(), zipOnly = inClaude, ext = look.fmt;          // Claude's viewer saves .zip only
   try {
     if (ids.length === 1 && !zipOnly) {
-      const r = TagEngine.buildTag(ids[0], head, libs(), opts());
-      if (await save(safeName(ids[0]) + '.stl', new Blob([r.stl], { type: 'model/stl' }))) say(`Saved ${ids[0]}.stl`);
+      const data = await tagFile(ids[0], head);
+      if (await save(safeName(ids[0]) + '.' + ext, new Blob([data], { type: 'model/' + ext }))) say(`Saved ${ids[0]}.${ext}`);
       return;
     }
     const zip = new JSZip();
     for (let i = 0; i < ids.length; i++) {
       say(`Building ${ids[i]} (${i + 1} of ${ids.length})…`);
-      zip.file(safeName(ids[i]) + '.stl', TagEngine.buildTag(ids[i], head, libs(), opts()).stl);
+      zip.file(safeName(ids[i]) + '.' + ext, await tagFile(ids[i], head));
       if (i % 5 === 4) await new Promise(r => setTimeout(r));
     }
     const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
     const name = ids.length === 1 ? safeName(ids[0]) + '.zip' : `Tags ${safeName(ids[0])} to ${safeName(ids[ids.length - 1])}.zip`;
-    if (await save(name, blob)) say(`Saved ${name}: ${ids.length} STL file${ids.length > 1 ? 's' : ''}, one per tag.`);
+    if (await save(name, blob)) say(`Saved ${name}: ${ids.length} ${ext.toUpperCase()} file${ids.length > 1 ? 's' : ''}, one per tag.`);
   } catch (e) { say('Could not build the tags: ' + e.message); }
 }
 $('dlOne').onclick = () => cur && downloadTags([cur]);
@@ -990,13 +1078,11 @@ $('lNote').textContent = inClaude
   : 'Labels use the selected tags, or the one you are viewing. Print to Labeer sends one 4 × 6 page per label (Ctrl+P works too in this view). PDF and PNG are there for FlashLabel Pro or another PC.';
 
 /* ---------- start ---------- */
-buildSettings(); showCompany(); renderList(); setMode(mode);
+buildSettings(); showLook(); showCompany(); renderList(); setMode(mode);
 if (inClaude) {
-  $('dlNote').textContent = "In Claude, each download comes as a .zip holding one .stl per tag. Hosted on your own site, single tags save as plain .stl.";
   window.claude.use('downloads').then(d => { downloads = d; if (!d) $('dlNote').textContent = 'Downloads are not available in this view.'; }).catch(() => {});
   window.claude.use('mcp').then(m => { mcp = m; loadSheet(); }).catch(() => loadSheet());
 } else {
-  $('dlNote').textContent = 'Single tags save as .stl; several at once come as one .zip with a separate .stl per tag.';
   loadCustomers().then(loadSheet);
 }
 }
