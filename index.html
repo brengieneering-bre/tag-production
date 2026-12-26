@@ -49,8 +49,14 @@ input,textarea{font-size:16px;border:1px solid var(--line);background:var(--card
 .main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:24px;padding:24px max(4vw,16px) 40px;max-width:1240px;margin:0 auto;align-items:start}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px}
 .prev{position:sticky;top:16px;padding:20px;display:grid;gap:14px}
-.prev .fig{display:grid;place-items:center;background:light-dark(#f0efec,#17171a);border-radius:10px;padding:18px;min-height:340px}
-.prev .fig{grid-template-columns:auto auto;gap:22px;align-items:end;justify-content:center}
+.prev .fig{display:flex;background:light-dark(#f0efec,#17171a);border-radius:10px;min-height:340px;overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x mandatory;scrollbar-width:thin}
+.prev .fig:focus-visible{outline:3px solid var(--red2);outline-offset:2px}
+.prev .fig>.mute{margin:auto;padding:18px}
+.slide{flex:0 0 100%;scroll-snap-align:center;scroll-snap-stop:always;overflow:hidden;display:grid;grid-template-columns:auto auto;gap:22px;align-items:end;justify-content:center;align-content:center;padding:18px}
+.lfig .slide{grid-template-columns:auto}
+.nav{display:flex;align-items:center;justify-content:center;gap:14px}.nav[hidden]{display:none}
+.nav button{width:52px;padding:0;font-size:22px;line-height:1}
+.nav span{min-width:150px;text-align:center;font-weight:600}
 .prev svg.face{width:min(62vw,280px);height:auto;filter:drop-shadow(0 10px 16px rgba(0,0,0,.18))}
 .prev svg.side{width:auto;height:min(80vw,368px)}
 .prev figure{margin:0;display:grid;justify-items:center;gap:6px}
@@ -69,7 +75,6 @@ input,textarea{font-size:16px;border:1px solid var(--line);background:var(--card
 .mode button{flex:1;border:0;background:none;min-height:40px}
 .mode button[aria-pressed=true]{background:var(--red);color:#fff}
 .pane{display:grid;gap:14px}.pane[hidden]{display:none}
-.prev .fig.lfig{grid-template-columns:auto}
 svg.lbl{width:min(56vw,230px);height:auto;border-radius:4px;box-shadow:0 8px 18px rgba(0,0,0,.2)}
 .prev select{font-size:16px;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:9px 11px;width:100%;min-height:44px}
 #printArea{display:none}
@@ -81,7 +86,8 @@ svg.lbl{width:min(56vw,230px);height:auto;border-radius:4px;box-shadow:0 8px 18p
   <section class="card prev" aria-label="Preview">
     <div class="mode" role="group" aria-label="Output"><button type="button" data-m="stl" aria-pressed="true">3D tag</button><button type="button" data-m="label" aria-pressed="false">4×6 thermal label</button></div>
     <div id="stlPane" class="pane">
-    <div class="fig" id="fig"><span class="mute">Pick a tag to preview it</span></div>
+    <div class="fig" id="fig" tabindex="0" role="group" aria-label="Tag previews"><span class="mute">Pick a tag to preview it</span></div>
+    <div class="nav" id="figNav" hidden><button type="button" aria-label="Previous tag">‹</button><span aria-live="polite"></span><button type="button" aria-label="Next tag">›</button></div>
     <div>
       <h2 id="pvId">No tag selected</h2>
       <div class="meta mute" id="pvMeta"></div>
@@ -100,7 +106,8 @@ svg.lbl{width:min(56vw,230px);height:auto;border-radius:4px;box-shadow:0 8px 18p
     <p class="note mute" id="dlNote"></p>
     </div>
     <div id="lblPane" class="pane" hidden>
-      <div class="fig lfig" id="lfig"><span class="mute">Pick or select tags to lay out labels</span></div>
+      <div class="fig lfig" id="lfig" tabindex="0" role="group" aria-label="Label previews"><span class="mute">Pick or select tags to lay out labels</span></div>
+    <div class="nav" id="lfigNav" hidden><button type="button" aria-label="Previous label">‹</button><span aria-live="polite"></span><button type="button" aria-label="Next label">›</button></div>
       <div><h2 id="lTitle">4×6 label</h2><div class="meta mute" id="lMeta"></div><p class="note warn" id="lWarn" role="status"></p></div>
       <div class="grid">
         <label>Tags per label<select id="lPer"><option value="1">Full · 1 tag, 4 × 6 in</option><option value="2">2-up · 2 tags, 4 × 3 in each</option><option value="4">4-up · 4 tags, 2 × 3 in each</option><option value="6">6-up · 6 tags, 2 × 2 in each</option></select></label>
@@ -663,13 +670,17 @@ function renderList() {
 $('rows').addEventListener('click', e => {
   const row = e.target.closest('.row'); if (!row) return;
   const id = row.dataset.id;
-  if (e.target.closest('label')) { if (e.target.tagName === 'INPUT') { e.target.checked ? selected.add(id) : selected.delete(id); renderList(); } return; }
+  if (e.target.closest('label')) { if (e.target.tagName === 'INPUT') {
+    if (e.target.checked) { selected.add(id); cur = id; }      // show what was just ticked
+    else { selected.delete(id); if (id === cur && selected.size) cur = tags.find(t => selected.has(t.id)).id; }
+    renderList(); preview();
+  } return; }
   if (e.target.closest('button.one')) { downloadTags([id]); return; }
   cur = id; renderList(); preview();
 });
-$('q').addEventListener('input', () => { filter = $('q').value.trim(); renderList(); });
-$('selAll').onclick = () => { shown().forEach(t => selected.add(t.id)); renderList(); };
-$('selNone').onclick = () => { selected.clear(); renderList(); };
+$('q').addEventListener('input', () => { filter = $('q').value.trim(); renderList(); preview(); });
+$('selAll').onclick = () => { const l = shown(); l.forEach(t => selected.add(t.id)); if (l.length && !l.some(t => t.id === cur)) cur = l[0].id; renderList(); preview(); };
+$('selNone').onclick = () => { selected.clear(); renderList(); preview(); };
 $('addManual').onclick = () => {
   const ids = $('manual').value.split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
   let n = 0; for (const id of ids) if (!tags.some(t => t.id === id)) { tags.push({ id, manual: true }); n++; }
@@ -706,14 +717,90 @@ $('colBody').addEventListener('input', () => setLook({ body: $('colBody').value 
 $('colMark').addEventListener('input', () => setLook({ mark: $('colMark').value }));
 $('colSwap').onclick = () => setLook({ body: look.mark, mark: look.body });
 
+/* ---------- scrollable previews ---------- */
+// A row of slides, one per tag or label. Only slides near the one in view are drawn, so long lists stay quick.
+function makeStrip(box, nav, onMove) {
+  let keys = [], draw = null, idx = 0, noun = '', lock = false, acc = 0, lastWheel = 0;
+  const [prev, next] = nav.querySelectorAll('button'), label = nav.querySelector('span');
+  const calm = matchMedia('(prefers-reduced-motion:reduce)');
+  function near() {
+    [...box.children].forEach((el, i) => {
+      const d = Math.abs(i - idx);
+      if (d <= 2 && !el.firstChild) { try { el.innerHTML = draw(i); } catch (e) { el.textContent = 'Preview failed: ' + e.message; } }
+      else if (d > 8 && el.firstChild) el.textContent = '';
+    });
+    label.textContent = `${idx + 1} of ${keys.length} ${noun}`; prev.disabled = idx <= 0; next.disabled = idx >= keys.length - 1;
+  }
+  function jump(smooth) {
+    const x = idx * box.clientWidth; if (Math.abs(box.scrollLeft - x) < 2) { lock = false; return; }
+    lock = true; box.scrollTo({ left: x, behavior: smooth && !calm.matches && Math.abs(box.scrollLeft - x) < box.clientWidth * 4 ? 'smooth' : 'instant' });
+  }
+  function go(i, smooth = true) {
+    i = Math.max(0, Math.min(keys.length - 1, i)); if (!keys.length || i === idx) return;
+    idx = i; near(); jump(smooth); onMove(idx);
+  }
+  const follow = () => {
+    const w = box.clientWidth; if (!w || !keys.length) return;
+    if (lock) { if (Math.abs(box.scrollLeft - idx * w) < 2) lock = false; return; }
+    const i = Math.max(0, Math.min(keys.length - 1, Math.round(box.scrollLeft / w)));
+    if (i !== idx) { idx = i; near(); onMove(idx); }
+  };
+  box.addEventListener('scroll', follow);
+  box.addEventListener('scrollend', () => { lock = false; follow(); });
+  ['pointerdown', 'touchstart'].forEach(t => box.addEventListener(t, () => { lock = false; }, { passive: true }));
+  // mouse wheel over the picture steps through; at either end the page scrolls as usual
+  box.addEventListener('wheel', e => {
+    if (e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) { lock = false; return; }
+    const d = Math.sign(e.deltaY); if (keys.length < 2 || (d < 0 ? idx <= 0 : idx >= keys.length - 1)) return;
+    e.preventDefault(); if (Math.sign(acc) !== d) acc = 0;
+    acc += e.deltaMode ? e.deltaY * 40 : e.deltaY;
+    if (Math.abs(acc) >= 60 && e.timeStamp - lastWheel > 90) { acc = 0; lastWheel = e.timeStamp; go(idx + d); }
+  }, { passive: false });
+  box.addEventListener('keydown', e => {
+    const to = { ArrowLeft: idx - 1, ArrowRight: idx + 1, Home: 0, End: keys.length - 1 }[e.key];
+    if (to !== undefined && keys.length) { e.preventDefault(); go(to); }
+  });
+  prev.onclick = () => go(idx - 1); next.onclick = () => go(idx + 1);
+  new ResizeObserver(() => { if (keys.length && box.clientWidth) jump(false); }).observe(box);
+  return {
+    get index() { return idx; },
+    set(k, fn, at, word) {
+      const same = k.length === keys.length && k.every((x, i) => x === keys[i]);
+      keys = k; draw = fn; noun = word; idx = Math.max(0, Math.min(k.length - 1, at));
+      if (same) [...box.children].forEach(el => { el.textContent = ''; }); else box.innerHTML = k.map(() => '<div class="slide"></div>').join('');
+      nav.hidden = k.length < 2; near(); jump(false);
+    },
+    clear(msg) { keys = []; idx = 0; nav.hidden = true; box.innerHTML = `<span class="mute">${msg}</span>`; },
+  };
+}
+// mark the tag in view on the list without rebuilding it
+function markRow() {
+  const box = $('rows'); box.querySelectorAll('.row').forEach(el => el.classList.toggle('cur', el.dataset.id === cur));
+  const el = box.querySelector('.row.cur'); if (!el) return;
+  const a = el.getBoundingClientRect(), b = box.getBoundingClientRect();
+  if (a.top < b.top) box.scrollTop -= b.top - a.top; else if (a.bottom > b.bottom) box.scrollTop += a.bottom - b.bottom;
+}
+// what you can scroll through: the ticked tags, or every tag in the list when none are ticked
+function browseIds() {
+  if (selected.has(cur)) return tags.filter(t => selected.has(t.id)).map(t => t.id);
+  const l = shown().map(t => t.id); return l.includes(cur) ? l : tags.map(t => t.id);
+}
+const browseWord = () => selected.has(cur) ? 'selected' : 'tags';
+let figIds = [];
+const figStrip = makeStrip($('fig'), $('figNav'), i => { cur = figIds[i]; markRow(); updateButtons(); tagInfo(); });
+
 /* ---------- preview ---------- */
 function inkY(cs) { let a = Infinity, b = -Infinity; cs.forEach(c => c.forEach(p => { a = Math.min(a, p[1]); b = Math.max(b, p[1]); })); return a <= b ? [a, b] : [0, 0]; }
 function pathD(contours) { return contours.map(c => 'M' + c.map(p => p[0].toFixed(3) + ' ' + p[1].toFixed(3)).join('L') + 'Z').join(''); }
 function preview() {
   updateButtons();
-  if (!cur || !font) return;
-  let L;
-  try { L = TagEngine.layoutFace(cur, headerText(), libs(), opts()); } catch (e) { $('fig').textContent = 'Preview failed: ' + e.message; return; }
+  if (mode !== 'stl') return;              // the label tab draws its own; this one redraws when you switch back
+  if (!cur || !font) { figStrip.clear('Pick a tag to preview it'); $('pvId').textContent = 'No tag selected'; $('pvMeta').textContent = $('pvWarn').textContent = ''; return; }
+  figIds = browseIds(); figStrip.set(figIds, i => tagSVG(figIds[i]), figIds.indexOf(cur), browseWord());
+  tagInfo();
+}
+function tagSVG(id) {
+  const L = TagEngine.layoutFace(id, headerText(), libs(), opts());
   const P = L.P, r = Math.min(P.fillet, P.width / 2, P.height / 2), q = L.qr, n = q.M.length, s = q.size / n;
   const two = twoColor(), cPlate = two ? look.body : 'var(--plate)', cEdge = two ? `color-mix(in srgb, ${look.body} 86%, #808080)` : 'var(--plate2)', cRaise = two ? look.mark : 'var(--raise)';
   let qr = '';
@@ -731,11 +818,16 @@ function preview() {
     prof.map(pl => `<path d="M${pl.map(([y, z]) => z.toFixed(3) + ' ' + y.toFixed(3)).join('L')}Z" fill="${cEdge}" stroke="var(--mute)" stroke-width=".3"/>`).join('') +
     [...L.texts.map(t => inkY(t.contours)), [q.y, q.y + q.size]]
       .map(([a, b]) => `<rect x="${T}" y="${a}" width="${rz}" height="${b - a}" fill="${cRaise}"/>`).join('') + '</g></svg>';
-  $('fig').innerHTML = `<svg class="face" viewBox="0 0 ${P.width} ${P.height}" role="img" aria-label="Tag ${esc(cur)}"><g transform="translate(0 ${P.height}) scale(1 -1)">` +
+  return `<svg class="face" viewBox="0 0 ${P.width} ${P.height}" role="img" aria-label="Tag ${esc(id)}"><g transform="translate(0 ${P.height}) scale(1 -1)">` +
     `<rect width="${P.width}" height="${P.height}" fill="${cEdge}"/><rect x="${r}" y="${r}" width="${P.width - 2 * r}" height="${P.height - 2 * r}" fill="${cPlate}"/>${holes}` +
     (L.area ? `<rect x="${L.area.x0}" y="${L.area.y0}" width="${L.area.x1 - L.area.x0}" height="${L.area.y1 - L.area.y0}" fill="none" stroke="var(--red2)" stroke-width=".3" stroke-dasharray="1.2 .9" opacity=".7"/>` : '') +
     `<g fill="${cRaise}" fill-rule="evenodd">${L.texts.map(t => `<path d="${pathD(t.contours)}"/>`).join('')}${qr}</g></g></svg>` +
     `<figure>${side}<figcaption>Side</figcaption></figure>`;
+}
+// name, sizes and warnings for the tag in view
+function tagInfo() {
+  let L; try { L = TagEngine.layoutFace(cur, headerText(), libs(), opts()); } catch (e) { return; }
+  const P = L.P, q = L.qr, n = q.M.length, span = TagEngine.slotSpan(P);
   $('pvId').textContent = cur;
   const t = tags.find(t => t.id === cur) || {};
   const shrunk = L.texts.some(x => x.size < P.textSize - 1e-6), sw = span ? (span[1] - span[0]) / 25.4 : 0;
@@ -1005,14 +1097,28 @@ async function withDpi(blob, dpi) {
   const out = new Uint8Array(a.length + 21); out.set(a.subarray(0, 33)); out.set(ch, 33); out.set(a.subarray(33), 54);
   return new Blob([out], { type: 'image/png' });
 }
+let lblIds = [], lblPick = false;          // lblPick: laying out ticked tags (else browsing the list one label at a time)
+const lblStrip = makeStrip($('lfig'), $('lfigNav'), i => {
+  const per = +LBL.per, onPage = lblIds.slice(i * per, i * per + per);
+  if (!onPage.includes(cur)) { cur = onPage[0]; markRow(); }
+  labelInfo();
+});
 function refreshLabel() {
-  const ids = labelIds(), n = pageCount();
+  const ids = labelIds(), per = +LBL.per, cs = cells(per);
   const bad = labelProblem(); $('lWarn').textContent = bad;
   ['lPdf', 'lPng', 'lPrint'].forEach(k => { $(k).disabled = !ids.length || !!bad; });
-  if (!ids.length) { $('lfig').innerHTML = `<span class="mute">${+LBL.per === 1 ? 'Pick a tag to lay out its label' : 'Select tags to fill the layout'}</span>`; $('lTitle').textContent = '4×6 label'; $('lMeta').textContent = ''; return; }
-  try { $('lfig').innerHTML = pageSVG(labelPages(1)[0], 'lbl'); } catch (e) { $('lfig').textContent = 'Preview failed: ' + e.message; }
-  $('lTitle').textContent = ids.length === 1 ? ids[0] : `${ids.length} tags`;
-  $('lMeta').textContent = [`${n} label${n > 1 ? 's' : ''} at 4 × 6 in`, `${LBL.per} per label`, selected.size ? 'selected tags' : 'current tag', n > 1 ? 'preview shows label 1' : '', ids.length % LBL.per ? `last label has ${LBL.per - ids.length % LBL.per} blank spot${LBL.per - ids.length % LBL.per > 1 ? 's' : ''}` : ''].filter(Boolean).join('  ·  ');
+  if (!ids.length) { lblStrip.clear(per === 1 ? 'Pick a tag to lay out its label' : 'Select tags to fill the layout'); $('lTitle').textContent = '4×6 label'; $('lMeta').textContent = ''; $('lPdf').textContent = 'Download PDF'; return; }
+  lblPick = selected.size > 0; lblIds = lblPick ? ids : browseIds();
+  const pages = Array.from({ length: Math.ceil(lblIds.length / per) }, (_, i) => lblIds.slice(i * per, i * per + per));
+  const at = pages.findIndex(p => p.includes(cur));
+  lblStrip.set(pages.map(p => p.join('\n')), i => pageSVG({ items: pages[i].map((id, k) => layoutCell(id, cs[k])), cuts: per > 1 && LBL.cut ? cutGeom(cutLines(per)) : null }, 'lbl'), at < 0 ? 0 : at, 'labels');
+  labelInfo();
+}
+// name and counts for the label in view; the buttons cover every ticked tag, or just this one when none are ticked
+function labelInfo() {
+  const per = +LBL.per, ids = labelIds(), n = pageCount(), i = lblStrip.index, on = lblIds.slice(i * per, i * per + per), blank = per - on.length;
+  $('lTitle').textContent = on.length === 1 ? on[0] : `${on[0]} to ${on[on.length - 1]}`;
+  $('lMeta').textContent = [lblPick ? `${ids.length} selected tag${ids.length > 1 ? 's' : ''} on ${n} label${n > 1 ? 's' : ''}` : 'only this tag downloads or prints; tick tags to do several', '4 × 6 in', `${per} per label`, blank ? `${blank} blank spot${blank > 1 ? 's' : ''} on this label` : ''].filter(Boolean).join('  ·  ');
   $('lPdf').textContent = `Download PDF (${n})`;
 }
 // file names say which tags and which style, so each style saves as its own file
