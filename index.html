@@ -167,13 +167,6 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
     <div class="rows" id="rows"><div class="empty mute">Tags from your sheet will appear here.</div></div>
 
     <details>
-      <summary>Add tag IDs by hand</summary>
-      <p class="note mute">One per line. Handy for a new batch that isn't in the sheet yet.</p>
-      <textarea id="manual" rows="4" placeholder="BRE1126-101&#10;BRE1126-102"></textarea>
-      <div class="acts" style="margin-top:10px"><button id="addManual" type="button">Add to list</button></div>
-    </details>
-
-    <details>
       <summary>Tag design settings</summary>
       <p class="note mute">Defaults match your Fusion 360 tag: 2 × 3 in, ¼ in thick, rounded front edge, and two 1 in strap slots angled 45° through the plate. With Auto-fit on, the ID, QR and company name stay inside the dashed printable area on the preview and shrink together when they would run into a slot. All sizes in mm; your changes are remembered in this browser.</p>
       <div class="grid" id="settings"></div>
@@ -658,9 +651,9 @@ function shown() { const f = filter.toLowerCase(); return f ? tags.filter(t => [
 function renderList() {
   const list = shown();
   $('count').textContent = `${list.length} of ${tags.length} tags · ${selected.size} selected`;
-  if (!tags.length) { $('rows').innerHTML = '<div class="empty mute">No tags yet. Reload the sheet or add IDs by hand.</div>'; return updateButtons(); }
+  if (!tags.length) { $('rows').innerHTML = '<div class="empty mute">No tags yet. Check Sheet connection and press Reload sheet. New tags are added from the admin page.</div>'; return updateButtons(); }
   $('rows').innerHTML = list.map(t => {
-    const sub = [t.material, t.location, t.status].filter(Boolean).join(' · ') || (t.manual ? 'Added by hand' : 'Not assigned yet');
+    const sub = [t.material, t.location, t.status].filter(Boolean).join(' · ') || 'Not assigned yet';
     return `<div class="row${t.id === cur ? ' cur' : ''}" data-id="${esc(t.id)}"><label title="Select"><input type="checkbox"${selected.has(t.id) ? ' checked' : ''} aria-label="Select ${esc(t.id)}"></label>` +
       `<div><div class="id">${esc(t.id)}</div><div class="sub">${esc(sub)}</div></div>` +
       `<button type="button" class="one" title="Download ${esc(t.id)}" aria-label="Download ${esc(t.id)}">⤓</button></div>`;
@@ -681,12 +674,6 @@ $('rows').addEventListener('click', e => {
 $('q').addEventListener('input', () => { filter = $('q').value.trim(); renderList(); preview(); });
 $('selAll').onclick = () => { const l = shown(); l.forEach(t => selected.add(t.id)); if (l.length && !l.some(t => t.id === cur)) cur = l[0].id; renderList(); preview(); };
 $('selNone').onclick = () => { selected.clear(); renderList(); preview(); };
-$('addManual').onclick = () => {
-  const ids = $('manual').value.split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
-  let n = 0; for (const id of ids) if (!tags.some(t => t.id === id)) { tags.push({ id, manual: true }); n++; }
-  $('manual').value = ''; if (!cur && tags.length) cur = tags[0].id;
-  renderList(); preview(); say(n ? `Added ${n} tag${n > 1 ? 's' : ''}.` : 'Those IDs are already in the list.');
-};
 function updateButtons() {
   $('dlOne').disabled = !cur || !font;
   $('dlOne').textContent = cur ? `Download ${cur}` : 'Download this tag';
@@ -897,8 +884,7 @@ function rowsToTags(values) {
   return out;
 }
 function applySheet(newTags, name, how) {
-  const manual = tags.filter(t => t.manual && !newTags.some(n => n.id === t.id));
-  tags = newTags.concat(manual); if (name) { company = name; store.set('company', name); }
+  tags = newTags; if (name) { company = name; store.set('company', name); }
   if (!cur || !tags.some(t => t.id === cur)) cur = tags[0] ? tags[0].id : null;
   for (const id of [...selected]) if (!tags.some(t => t.id === id)) selected.delete(id);
   setSrc(`${newTags.length} tags · ${how}`, 'ok'); showCompany(); renderList(); preview();
@@ -954,8 +940,8 @@ async function loadSheet() {
       }
     }
     else if (!inClaude) await viaCsv();
-    else setSrc('Google Sheets is not available in this view. Add IDs by hand.', 'bad');
-  } catch (e) { setSrc(mcp ? mcpErr(e) : 'Sheet not reachable. Add the "labels" action to your tracker script, or add IDs by hand.', 'bad'); }
+    else setSrc('Google Sheets is not available in this view. Open the tag generator on your own site.', 'bad');
+  } catch (e) { setSrc(mcp ? mcpErr(e) : 'Sheet not reachable. Check the link and key under Sheet connection, then press Reload sheet.', 'bad'); }
   $('reload').disabled = false;
 }
 $('reload').onclick = loadSheet;
