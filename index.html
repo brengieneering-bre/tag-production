@@ -370,6 +370,24 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
     return lines;
   }
 
+  // ---------- Barcode (Code 93), for 4x6 thermal labels only ----------
+  // 3D-printed tags always carry a QR code: bars thin enough to fit a 2 in plate don't print cleanly.
+  /* Code 93: text -> bar modules (true = black), with 10-module quiet zones.
+     Handles 0-9, A-Z, space and - . $ / + % directly (tag IDs use only these). Two check characters, C and K. */
+  function code93Modules(text) {
+    const CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%';
+    const ENC = [0x114,0x148,0x144,0x142,0x128,0x124,0x122,0x150,0x112,0x10a,0x1a8,0x1a4,0x1a2,0x194,0x192,0x18a,0x168,0x164,0x162,0x134,0x11a,0x158,0x14c,0x146,0x12c,0x116,0x1b4,0x1b2,0x1ac,0x1a6,0x196,0x19a,0x16c,0x166,0x136,0x13a,0x12e,0x1d4,0x1d2,0x1ca,0x16e,0x176,0x1ae,0x126,0x1da,0x1d6,0x132,0x15e];   // 9-module patterns for the 43 characters, the 4 shift codes, then the start/stop *
+    const s = String(text).toUpperCase(), vals = [];
+    for (const ch of s) { const v = CHARS.indexOf(ch); if (v < 0) throw new Error('Code 93 can\'t hold "' + ch + '"'); vals.push(v); }
+    const check = (list, maxW) => { let sum = 0; for (let i = list.length - 1, w = 1; i >= 0; i--, w = w === maxW ? 1 : w + 1) sum += list[i] * w; return sum % 47; };
+    const c = check(vals, 20), k = check(vals.concat(c), 15);
+    const bits = [ENC[47]].concat(vals.map(v => ENC[v]), [ENC[c], ENC[k], ENC[47]]).map(p => p.toString(2).padStart(9, '0')).join('') + '1';
+    const Q = 10;
+    return Array(Q).fill(false).concat([...bits].map(b => b === '1'), Array(Q).fill(false));
+  }
+  // one row of modules for the whole tag ID, quiet zones included
+  function barMatrix(id) { return [code93Modules(id)]; }
+
   // ---------- QR ----------
   function qrMatrix(qrcode, text, ecc) {
     const q = qrcode(0, ecc || 'M'); q.addData(String(text), 'Byte'); q.make();
@@ -549,7 +567,7 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
     return { files: files3MF(id, body.t, mark.t, colors), layout: L };
   }
 
-  const api = { DEFAULTS, buildTag, buildTag2, layoutFace, printArea, slotProfiles, slotSpan, toSTL, qrMatrix };
+  const api = { DEFAULTS, buildTag, buildTag2, layoutFace, printArea, slotProfiles, slotSpan, toSTL, qrMatrix, barMatrix, code93Modules };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.TagEngine = api;
 })(typeof self !== 'undefined' ? self : this);
 
@@ -574,6 +592,10 @@ let settings = Object.assign({}, TagEngine.DEFAULTS, store.get('settings', {}));
 let src = Object.assign({}, SRC_DEFAULT, store.get('src', {})); delete src.nameCell;
 { const qco = (new URLSearchParams(location.search).get('co') || '').trim().toUpperCase(); if (qco) { src.co = qco; store.set('src', src); } }   // opened from the admin page's "Make tags" 
 let sheetStrap = 0;   // mm, from the sheet's Banding Width row
+// QR code or barcode: the customer's Tag code in admin.html (sent by the tracker, also shown on Company Info).
+// It decides the 4x6 labels. 3D tags always use a QR code.
+let codeKind = store.get('codeKind.' + (src.co || ''), 'qr');
+function setCodeKind(k) { codeKind = k === 'barcode' ? 'barcode' : 'qr'; store.set('codeKind.' + (src.co || ''), codeKind); }
 let tags = [], company = store.get('company', 'Big Red Engineering'), cur = null, filter = '';
 const selected = new Set();
 let font = null, mcp = null, downloads = null, inClaude = !!(window.claude && window.claude.use);
@@ -623,7 +645,7 @@ for (const k of ['scriptUrl', 'key', 'sheetId', 'tagRange', 'infoRange', 'nameOv
   $(k).value = src[k];
   $(k).addEventListener('change', () => { src[k] = $(k).value.trim(); store.set('src', src); if (k === 'nameOverride') { showCompany(); preview(); } else if (k === 'scriptUrl' || k === 'key') loadCustomers().then(loadSheet); else if (k !== 'tagRange' && k !== 'infoRange' || mcp) loadSheet(); });
 }
-$('customer').addEventListener('change', () => { src.co = $('customer').value; store.set('src', src); tags = []; selected.clear(); cur = null; loadSheet(); });
+$('customer').addEventListener('change', () => { src.co = $('customer').value; store.set('src', src); codeKind = store.get('codeKind.' + src.co, 'qr'); tags = []; selected.clear(); cur = null; loadSheet(); });
 
 /* ---------- customers (Material Tag platform: one web app for every customer) ---------- */
 async function loadCustomers() {
@@ -824,7 +846,7 @@ function tagInfo() {
   if (!F) { const A = L.area; let out = q.y < A.y0 - .01 || q.y + q.size > A.y1 + .01; L.texts.forEach(t => { const [a, b] = inkY(t.contours); if (a < A.y0 - .01 || b > A.y1 + .01) out = true; }); if (out) warns.push('something runs into a slot opening: turn on Auto-fit or move it'); }
   const cw = colorWarn(); if (cw) warns.push(cw);
   $('pvWarn').textContent = warns.length ? 'Check: ' + warns.join('; ') + '.' : '';
-  $('pvMeta').textContent = [`${(P.width / 25.4).toFixed(2)} × ${(P.height / 25.4).toFixed(2)} in`, `QR ${n}×${n} → "${cur}"`, span ? `strap slots ${sw.toFixed(2)} in${sheetStrap > 0 && !('strapWidth' in diff()) ? ' (from sheet)' : ''}` : 'no strap slots', F && F.scaled ? `auto-fit: text ${F.textSize.toFixed(1)} mm, QR ${F.qrSize.toFixed(1)} mm` : (F ? 'auto-fit' : 'manual layout'), shrunk && !(F && F.scaled) ? 'long text narrowed to fit' : '', t.material, t.location].filter(Boolean).join('  ·  ');
+  $('pvMeta').textContent = [`${(P.width / 25.4).toFixed(2)} × ${(P.height / 25.4).toFixed(2)} in`, `QR ${n}×${n} → "${cur}"${codeKind === 'barcode' ? ' (3D tags always use QR; this customer\'s 4×6 labels use a barcode)' : ''}`, span ? `strap slots ${sw.toFixed(2)} in${sheetStrap > 0 && !('strapWidth' in diff()) ? ' (from sheet)' : ''}` : 'no strap slots', F && F.scaled ? `auto-fit: text ${F.textSize.toFixed(1)} mm, QR ${F.qrSize.toFixed(1)} mm` : (F ? 'auto-fit' : 'manual layout'), shrunk && !(F && F.scaled) ? 'long text narrowed to fit' : '', t.material, t.location].filter(Boolean).join('  ·  ');
 }
 
 /* ---------- downloads ---------- */
@@ -868,15 +890,16 @@ $('dlOne').onclick = () => cur && downloadTags([cur]);
 $('dlSel').onclick = () => downloadTags(tags.filter(t => selected.has(t.id)).map(t => t.id));
 
 /* ---------- sheet ---------- */
-function showCompany() { const h = headerText(); $('company').textContent = h ? 'Header: ' + h : 'No company name yet: set it in Sheet connection'; }
+function showCompany() { const h = headerText(); $('company').textContent = (h ? 'Header: ' + h : 'No company name yet: set it in Sheet connection') + (codeKind === 'barcode' ? ' · Barcode customer: 4×6 labels print barcodes, 3D tags use QR' : ''); }
 function readInfo(rows) {
-  let name = '', strap = 0;
+  let name = '', strap = 0, code = '';
   for (const r of rows || []) for (let i = 0; i + 1 < r.length; i++) {
     const k = String(r[i] || ''), v = String(r[i + 1] ?? '').trim();
+    if (/^tag\s*code/i.test(k) && v && !code) code = /bar/i.test(v) ? 'barcode' : 'qr';
     if (/company\s*name/i.test(k) && v && !name) name = v;
     if (/band(ing)?\s*width/i.test(k) && v && !strap) { const x = parseFloat(v); if (x > 0) strap = /mm/i.test(k + v) ? x : x * 25.4; }
   }
-  return { name, strap };
+  return { name, strap, code };
 }
 function rowsToTags(values) {
   const out = [], seen = new Set();
@@ -900,7 +923,7 @@ function mcpErr(e) {
 async function viaMcp() {
   const get = async range => { const r = await mcp.callTool('Google Sheets', 'get_values', { spreadsheetId: src.sheetId, range }, { cache: false }); const p = r.payload || {}; return p.values || (p.content && p.content.values) || []; };
   const [vals, info] = await Promise.all([get(src.tagRange), get(src.infoRange).catch(() => [])]);
-  const I = readInfo(info); sheetStrap = I.strap;
+  const I = readInfo(info); sheetStrap = I.strap; if (I.code) setCodeKind(I.code);
   applySheet(rowsToTags(vals), I.name, 'Google Sheets, ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
 }
 function parseCSV(t) { const rows = []; let row = [], f = '', q = false; for (let i = 0; i < t.length; i++) { const ch = t[i]; if (q) { if (ch === '"') { if (t[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += ch; } else if (ch === '"') q = true; else if (ch === ',') { row.push(f); f = ''; } else if (ch === '\n') { row.push(f); rows.push(row); row = []; f = ''; } else if (ch !== '\r') f += ch; } if (f || row.length) { row.push(f); rows.push(row); } return rows; }
@@ -909,6 +932,7 @@ async function viaScript() {   // your tracker's Apps Script: needs the "labels"
   const res = await fetch(u + (u.includes('?') ? '&' : '?') + 'action=labels' + (src.key ? '&key=' + encodeURIComponent(src.key) : '') + (src.co ? '&co=' + encodeURIComponent(src.co) : '')); const j = await res.json();
   if (j.error) throw new Error(j.error);
   const I = readInfo(j.info); sheetStrap = I.strap;
+  setCodeKind(j.tagCode || I.code || 'qr');
   if (!I.name && j.company) I.name = j.company;
   const t = []; const seen = new Set();
   for (const r of j.tags || []) { const id = String(r.id || '').trim(); if (id && !seen.has(id)) { seen.add(id); t.push({ id, material: r.material || '', location: r.location || '', status: r.status || '' }); } }
@@ -919,7 +943,7 @@ async function viaCsv() {   // GitHub Pages / own site: needs the sheet shared "
   const url = (sheet, range) => `https://docs.google.com/spreadsheets/d/${encodeURIComponent(src.sheetId)}/gviz/tq?tqx=out:csv&headers=0&sheet=${encodeURIComponent(sheet)}&range=${encodeURIComponent(range)}`;
   const res = await fetch(url(m ? m[1] : 'Tags', m ? m[2] : 'A2:E1001')); if (!res.ok) throw new Error('HTTP ' + res.status);
   const vals = parseCSV(await res.text());
-  let name = ''; try { const r2 = await fetch(url(n ? n[1] : 'Company Info', n ? n[2] : 'A1:E20')); const I = readInfo(parseCSV(await r2.text())); name = I.name; sheetStrap = I.strap; } catch (e) {}
+  let name = ''; try { const r2 = await fetch(url(n ? n[1] : 'Company Info', n ? n[2] : 'A1:E20')); const I = readInfo(parseCSV(await r2.text())); name = I.name; sheetStrap = I.strap; if (I.code) setCodeKind(I.code); } catch (e) {}
   applySheet(rowsToTags(vals), name, 'shared sheet link');
 }
 async function loadSheet() {
@@ -990,8 +1014,17 @@ function layoutCell(id, [x, y, w, h]) {
   const p = Math.min(w, h) * 0.07, X = x + p, Y = y + p, W = w - 2 * p, H = h - 2 * p;
   const t = tags.find(t => t.id === id) || {};
   const head = LBL.head ? headerText() : '', info = '';
-  const M = TagEngine.qrMatrix(window.qrcode, id, 'M'), out = { texts: [], qr: null };
-  if (w / h <= 1.15) {                     // stacked: name, QR, ID, info
+  const bar = codeKind === 'barcode';
+  const M = bar ? TagEngine.barMatrix(id) : TagEngine.qrMatrix(window.qrcode, id, 'M'), out = { texts: [], qr: null };
+  if (bar) {                               // barcode of the full tag ID: always stacked, full width (quiet zones inside)
+    const g = H * 0.04, hH = head ? H * 0.1 : 0, iH = H * 0.15, fH = info ? H * 0.07 : 0, cx = X + W / 2;
+    const gaps = g * ((head ? 1 : 0) + 1 + (info ? 1 : 0)), bh = Math.min(W * 0.42, H - hH - iH - fH - gaps);
+    let yy = Y + (H - (hH + bh + iH + fH + gaps)) / 2;
+    if (head) { out.texts.push(txt(head, cx, yy, W, hH)); yy += hH + g; }
+    out.qr = { kind: 'bar', x: X, y: yy, w: W, h: bh, size: bh, M }; yy += bh + g;
+    out.texts.push(txt(id, cx, yy, W, iH)); yy += iH + g;
+    if (info) out.texts.push(txt(info, cx, yy, W, fH));
+  } else if (w / h <= 1.15) {              // stacked: name, QR, ID, info
     const g = H * 0.035, hH = head ? H * 0.085 : 0, iH = H * 0.13, fH = info ? H * 0.065 : 0;
     const gaps = g * ((head ? 1 : 0) + 1 + (info ? 1 : 0)), q = Math.min(W, H - hH - iH - fH - gaps), cx = X + W / 2;
     let yy = Y + (H - (hH + q + iH + fH + gaps)) / 2;
@@ -1020,13 +1053,19 @@ function labelPages(limit) {
 function pageCount() { return Math.ceil(labelIds().length / +LBL.per); }
 // QR keeps one module of white around it inside its box
 function qrRuns(q, fn) {
+  if (q.kind === 'bar') {                  // one row: each run of dark modules is a full-height bar
+    const row = q.M[0], cols = row.length, mx = q.w / cols; let c = 0;
+    while (c < cols) { if (!row[c]) { c++; continue; } let e = c; while (e < cols && row[e]) e++; fn(q.x + c * mx, q.y, (e - c) * mx, q.h); c = e; }
+    return;
+  }
   const n = q.M.length, m = q.size / (n + 2);
   q.M.forEach((row, i) => { let c = 0; while (c < n) { if (!row[c]) { c++; continue; } let e = c; while (e < n && row[e]) e++; fn(q.x + (c + 1) * m, q.y + (i + 1) * m, (e - c) * m, m); c = e; } });
 }
 function pageSVG(pg, cls) {
   let s = '';
   for (const it of pg.items) {
-    qrRuns(it.qr, (x, y, w, h) => { s += `<rect x="${x.toFixed(4)}" y="${y.toFixed(4)}" width="${(w + 0.002).toFixed(4)}" height="${(h + 0.002).toFixed(4)}"/>`; });
+    const pad = it.qr.kind === 'bar' ? 0 : 0.002;   // QR squares overlap a hair; bars keep their exact width
+    qrRuns(it.qr, (x, y, w, h) => { s += `<rect x="${x.toFixed(4)}" y="${y.toFixed(4)}" width="${(w + pad).toFixed(4)}" height="${(h + pad).toFixed(4)}"/>`; });
     for (const t of it.texts) s += `<text x="${t.x.toFixed(4)}" y="${t.y.toFixed(4)}" font-size="${t.size.toFixed(4)}">${esc(t.s)}</text>`;
   }
   const ln = ([a, b, c, d]) => `<line x1="${a.toFixed(4)}" y1="${b.toFixed(4)}" x2="${c.toFixed(4)}" y2="${d.toFixed(4)}"/>`, K = pg.cuts;
@@ -1041,7 +1080,8 @@ function buildPdf(pages) {
     if (i) doc.addPage([4, 6], 'portrait');
     doc.setFillColor(0, 0, 0); doc.setTextColor(0, 0, 0); doc.setFont('helvetica', 'bold');
     for (const it of pg.items) {
-      qrRuns(it.qr, (x, y, w, h) => doc.rect(x, y, w + 0.002, h + 0.002, 'F'));
+      const pad = it.qr.kind === 'bar' ? 0 : 0.002;
+      qrRuns(it.qr, (x, y, w, h) => doc.rect(x, y, w + pad, h + pad, 'F'));
       for (const t of it.texts) { doc.setFontSize(t.size * 72); doc.text(t.s, t.x, t.y, { align: 'center' }); }
     }
     if (pg.cuts) {
@@ -1057,9 +1097,16 @@ async function pagePng(pg, dpi) {
   const c = document.createElement('canvas'); c.width = Math.round(4 * dpi); c.height = Math.round(6 * dpi);
   const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.fillStyle = '#000';
   for (const it of pg.items) {
-    const q = it.qr, n = q.M.length, m = Math.max(1, Math.floor(q.size * dpi / (n + 2)));
-    const ox = Math.round((q.x + q.size / 2) * dpi - m * n / 2), oy = Math.round((q.y + q.size / 2) * dpi - m * n / 2);
-    q.M.forEach((row, i) => row.forEach((d, j) => { if (d) x.fillRect(ox + j * m, oy + i * m, m, m); }));
+    const q = it.qr;
+    if (q.kind === 'bar') {                // bars snapped to whole printer dots so every bar keeps its exact width
+      const row = q.M[0], cols = row.length, m = Math.max(1, Math.floor(q.w * dpi / cols));
+      const ox = Math.round((q.x + q.w / 2) * dpi - m * cols / 2), oy = Math.round(q.y * dpi), hp = Math.round(q.h * dpi);
+      row.forEach((d, j) => { if (d) x.fillRect(ox + j * m, oy, m, hp); });
+    } else {
+      const n = q.M.length, m = Math.max(1, Math.floor(q.size * dpi / (n + 2)));
+      const ox = Math.round((q.x + q.size / 2) * dpi - m * n / 2), oy = Math.round((q.y + q.size / 2) * dpi - m * n / 2);
+      q.M.forEach((row, i) => row.forEach((d, j) => { if (d) x.fillRect(ox + j * m, oy + i * m, m, m); }));
+    }
     x.textAlign = 'center'; x.textBaseline = 'alphabetic';
     for (const t of it.texts) { x.font = `bold ${t.size * dpi}px ${LFONT}`; x.fillText(t.s, t.x * dpi, t.y * dpi); }
   }

@@ -5,6 +5,8 @@ It pulls a customer's tag IDs from their tracker and builds one print-ready STL 
 
 Each tag is a 2 × 3 in plate, ¼ in thick, with a rounded front edge, two 45° strap slots,
 the company name, a QR code that encodes the tag ID, and the ID printed underneath.
+3D tags always use a QR code. Customers set to Barcode in the tracker's admin page get a Code 93 barcode of the
+full tag ID on their 4×6 thermal labels instead (bars thin enough for a 2 in plate don't print cleanly).
 
 ## Use
 
